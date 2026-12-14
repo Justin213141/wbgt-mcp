@@ -112,10 +112,10 @@ interface ObservationsResponse {
 // Sydney coordinates
 const SYDNEY_LAT = -33.8018;
 const SYDNEY_LON = 151.1254;
-const BOM_LOCATION_ID = "r3grwp";
 
 // Import unified fetcher to eliminate duplicate Kong WBGT functions
 import { HistoricalFetcher } from './utils/historical-fetcher';
+import { fetchBOMForecast } from './utils/bom-forecast';
 
 // Cache configuration
 const FORECAST_CACHE_KEY = 'wbgt:forecast';
@@ -268,11 +268,12 @@ async function fetchObservations(
 
 async function fetchForecast(): Promise<{ srData: SRData | null; aqData: AQData | null; bomData: BOMData | null; responseStatuses: { sr: number; aq: number; bom: number }; errorMessages: { sr: string | null; aq: string | null; bom: string | null } }> {
   return await (async () => {
-      const srUrl = `https://api.open-meteo.com/v1/forecast?latitude=${SYDNEY_LAT}&longitude=${SYDNEY_LON}&hourly=temperature_2m,relative_humidity_2m,dew_point_2m,surface_pressure,wind_speed_10m,cloud_cover,shortwave_radiation,shortwave_radiation_instant,direct_radiation_instant,diffuse_radiation_instant,apparent_temperature,uv_index&timezone=Australia%2FSydney&forecast_days=3`;
-      const aqUrl = `https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${SYDNEY_LAT}&longitude=${SYDNEY_LON}&hourly=us_aqi,pm10,pm2_5&timezone=Australia%2FSydney&forecast_days=3`;
-      const bomUrl = `https://api.weather.bom.gov.au/v1/locations/${BOM_LOCATION_ID}/forecasts/hourly`;
+      // 4 calendar days: 72 hours from now runs into the fourth, and hours without
+      // solar data are treated as zero sun, which understates WBGT
+      const srUrl = `https://api.open-meteo.com/v1/forecast?latitude=${SYDNEY_LAT}&longitude=${SYDNEY_LON}&hourly=temperature_2m,relative_humidity_2m,dew_point_2m,surface_pressure,wind_speed_10m,cloud_cover,shortwave_radiation,shortwave_radiation_instant,direct_radiation_instant,diffuse_radiation_instant,apparent_temperature,uv_index&timezone=Australia%2FSydney&forecast_days=4`;
+      const aqUrl = `https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${SYDNEY_LAT}&longitude=${SYDNEY_LON}&hourly=us_aqi,pm10,pm2_5&timezone=Australia%2FSydney&forecast_days=4`;
 
-      const [srResponse, aqResponse, bomResponse] = await Promise.all([
+      const [srResponse, aqResponse, bomResult] = await Promise.all([
         fetch(srUrl, {
           cf: {
             cacheTtl: 300, // 5 minutes cache
@@ -285,7 +286,7 @@ async function fetchForecast(): Promise<{ srData: SRData | null; aqData: AQData 
             cacheEverything: true
           }
         }),
-        fetch(bomUrl)
+        fetchBOMForecast(SYDNEY_LAT, SYDNEY_LON)
       ]);
 
       let srData: SRData | null = null;
@@ -313,12 +314,11 @@ async function fetchForecast(): Promise<{ srData: SRData | null; aqData: AQData 
         console.log(`[fetchForecast] AQ API failed with status ${aqResponse.status}: ${errorText}`);
       }
 
-      if (bomResponse.status === 200) {
-        bomData = await bomResponse.json() as BOMData;
+      if (bomResult.data) {
+        bomData = { data: bomResult.data };
       } else {
-        const errorText = await bomResponse.text();
-        bomError = `BOM API error: ${bomResponse.status} ${bomResponse.statusText} - ${errorText}`;
-        console.log(`[fetchForecast] BOM API failed with status ${bomResponse.status}: ${errorText}`);
+        bomError = bomResult.error;
+        console.log(`[fetchForecast] BOM API failed with status ${bomResult.status}: ${bomResult.error}`);
       }
 
       return {
@@ -328,7 +328,7 @@ async function fetchForecast(): Promise<{ srData: SRData | null; aqData: AQData 
         responseStatuses: {
           sr: srResponse.status,
           aq: aqResponse.status,
-          bom: bomResponse.status
+          bom: bomResult.status
         },
         errorMessages: {
           sr: srError,
