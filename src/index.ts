@@ -593,181 +593,7 @@ function normalizeBOMTimestamp(bomTimestamp: string): string {
   }
 }
 
-function lookupSolarRadiation(bomTimestamp: string, srMap: Map<string, number>, debugFirst: boolean = false): number {
-  // Import the helper function
-  const { lookupSolarRadiationLegacy } = require('./utils/solar-radiation-helpers');
 
-  // Use the refactored helper function
-  return lookupSolarRadiationLegacy(bomTimestamp, srMap, debugFirst);
-}
-
-// Helper function to parse recent BOM observations with Open-Meteo data
-function parseRecentObservations(data: ObservationsResponse): any[] {
-  const results: any[] = [];
-  const bom = data.bomData?.observations?.data || [];
-
-  // Build maps from Open-Meteo data (hourly intervals)
-  const srTimes = data.srData?.hourly?.time || [];
-  const omTemps = data.srData?.hourly?.temperature_2m || [];
-  const omHumidity = data.srData?.hourly?.relative_humidity_2m || [];
-  const omDewpoints = data.srData?.hourly?.dew_point_2m || [];
-  const omPressures = data.srData?.hourly?.surface_pressure || [];
-  const omWindSpeeds = data.srData?.hourly?.wind_speed_10m || [];
-  const omSRInstant = data.srData?.hourly?.shortwave_radiation_instant || [];
-  const omSRDirect = data.srData?.hourly?.direct_radiation_instant || [];
-  const omSRDiffuse = data.srData?.hourly?.diffuse_radiation_instant || [];
-  const omApparentTemps = data.srData?.hourly?.apparent_temperature || [];
-  const srClouds = data.srData?.hourly?.cloud_cover || [];
-  const srUV = data.srData?.hourly?.uv_index || [];
-
-  // Calculate psychrometric wet bulb from temperature, humidity, and pressure
-  const omWetBulbs = omTemps.map((temp, i) =>
-    calculatePsychrometricWetBulb(temp, omHumidity[i], omPressures[i])
-  );
-
-  // Build maps: key = "2025-10-19T14" for Open-Meteo data
-  const omMap: Record<string, { idx: number; omData: any }> = {};
-  const cloudMap: Record<string, number> = {};
-  const uvMap: Record<string, number> = {};
-
-  srTimes.forEach((time: string, idx: number) => {
-    const hourKey = time.substring(0, 13);
-    omMap[hourKey] = {
-      idx,
-      omData: {
-        temp: omTemps[idx],
-        humidity: omHumidity[idx],
-        dewpoint: omDewpoints[idx],
-        wet_bulb: omWetBulbs[idx],
-        pressure: omPressures[idx],
-        wind_speed: omWindSpeeds[idx],
-        sr_instant: omSRInstant[idx],
-        sr_direct: omSRDirect[idx],
-        sr_diffuse: omSRDiffuse[idx],
-        apparent_temp: omApparentTemps[idx]
-      }
-    };
-    cloudMap[hourKey] = srClouds[idx];
-    uvMap[hourKey] = srUV[idx];
-  });
-
-  bom.forEach((obs: any) => {
-    const timestamp = normalizeBOMTimestamp(obs.local_date_time);
-    // Convert to Sydney timezone for key matching with Open-Meteo data
-    const sydneyTime = new Date(timestamp).toLocaleString('en-CA', {
-      timeZone: 'Australia/Sydney',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false
-    });
-    const [datePart, timePart] = sydneyTime.split(', ');
-    const hourPart = timePart.substring(0, 2);
-    const hourKey = `${datePart}T${hourPart}`;
-
-    const omData = omMap[hourKey]?.omData || {};
-    const ta = obs.air_temp;
-    const rh = obs.rel_hum;
-    const ws_kmh = obs.wind_spd_kmh || 0;
-    const ws_10m_ms = ws_kmh / 3.6;
-    const ws_2m_ms = ws_10m_ms * Math.pow(2 / 10, WIND_PROFILE_EXPONENT);
-
-    const e = calculateVaporPressure(ta, rh);
-    const ewbgt = calculateEWBGT(ta, e);
-    const at = calculateAT(ta, rh, ws_kmh, omData.sr_instant || 0);
-
-    let wbgt = calculateWBGT(ta, rh, omData.sr_instant || 0);
-    if (omData.wet_bulb !== undefined && omData.pressure !== undefined) {
-      try {
-        const kongCalc = calculateKongWBGTPipeline(
-          ta, omData.wet_bulb, rh, omData.pressure, omData.wind_speed || ws_10m_ms,
-          omData.sr_instant || 0, omData.sr_direct || 0, omData.sr_diffuse || 0,
-          SYDNEY_LAT, SYDNEY_LON, timestamp
-        );
-        wbgt = kongCalc.kong_wbgt;
-      } catch (error) {
-        console.error(`[DEBUG] Error calculating Kong WBGT for ${timestamp}:`, error);
-      }
-    }
-
-    results.push({
-      timestamp,
-      temperature: parseFloat(ta.toFixed(1)),
-      humidity: Math.round(rh),
-      dew_point: parseFloat(obs.dewpt.toFixed(1)),
-      wind_speed_ms: parseFloat(ws_2m_ms.toFixed(2)),
-      solar_radiation: parseFloat((omData.sr_instant || 0).toFixed(1)),
-      cloud_cover: parseFloat((cloudMap[hourKey] || 0).toFixed(1)),
-      uv_index: parseFloat((uvMap[hourKey] || 0).toFixed(1)),
-      wbgt: parseFloat(wbgt.toFixed(1)),
-      esi: parseFloat(ewbgt.toFixed(1)),
-      apparent_temp: parseFloat(at.toFixed(1))
-    });
-  });
-
-  return results;
-}
-
-// Helper function to parse historical observations
-function parseHistoricalObservations(weatherData: WeatherData): any[] {
-  const results: any[] = [];
-  const times = weatherData?.hourly?.time || [];
-  const temps = weatherData?.hourly?.temperature_2m || [];
-  const humidity = weatherData?.hourly?.relative_humidity_2m || [];
-  const dewpoints = weatherData?.hourly?.dew_point_2m || [];
-  const pressures = weatherData?.hourly?.surface_pressure || [];
-  const windSpeeds = weatherData?.hourly?.wind_speed_10m || [];
-  const srInstant = weatherData?.hourly?.shortwave_radiation_instant || [];
-  const srDirect = weatherData?.hourly?.direct_radiation_instant || [];
-  const srDiffuse = weatherData?.hourly?.diffuse_radiation_instant || [];
-  const apparentTemps = weatherData?.hourly?.apparent_temperature || [];
-  const cloudCovers = weatherData?.hourly?.cloud_cover || [];
-
-  // Calculate psychrometric wet bulb from temperature, humidity, and pressure
-  const wetBulbs = temps.map((temp, i) =>
-    calculatePsychrometricWetBulb(temp, humidity[i], pressures[i])
-  );
-
-  times.forEach((time: string, idx: number) => {
-    const ta = temps[idx];
-    const rh = humidity[idx];
-    const solarRadiation = srInstant[idx] || 0;
-    const isoTime = time.includes('T') ? time : new Date(time).toISOString();
-
-    const e = calculateVaporPressure(ta, rh);
-    const ewbgt = calculateEWBGT(ta, e);
-    const at = calculateAT(ta, rh, windSpeeds[idx] * 3.6, solarRadiation);
-
-    let wbgt = calculateWBGT(ta, rh, solarRadiation);
-    try {
-      const kongCalc = calculateKongWBGTPipeline(
-        ta, wetBulbs[idx], rh, pressures[idx], windSpeeds[idx],
-        solarRadiation, srDirect[idx] || 0, srDiffuse[idx] || 0,
-        SYDNEY_LAT, SYDNEY_LON, isoTime
-      );
-      wbgt = kongCalc.kong_wbgt;
-    } catch (error) {
-      console.error(`[DEBUG] Error calculating Kong WBGT for ${isoTime}:`, error);
-    }
-
-    results.push({
-      timestamp: isoTime,
-      temperature: parseFloat(ta.toFixed(1)),
-      humidity: Math.round(rh),
-      dew_point: parseFloat(dewpoints[idx].toFixed(1)),
-      wind_speed_ms: parseFloat(windSpeeds[idx].toFixed(1)),
-      solar_radiation: parseFloat(solarRadiation.toFixed(1)),
-      cloud_cover: parseFloat((cloudCovers[idx] || 0).toFixed(1)),
-      wbgt: parseFloat(wbgt.toFixed(1)),
-      esi: parseFloat(ewbgt.toFixed(1)),
-      apparent_temp: parseFloat((apparentTemps[idx] || 0).toFixed(1))
-    });
-  });
-
-  return results;
-}
 
 // Helper function to parse OpenMeteo historical observations with custom lat/lon for Kong calculations
 async function parseHistoricalObservationsWithSolar(
@@ -838,77 +664,7 @@ async function parseHistoricalObservationsWithSolar(
   return results;
 }
 
-// Helper function to parse merged observations (historical + recent)
-function parseMergedObservations(data: ObservationsResponse): any[] {
-  const results: any[] = [];
 
-  // Parse historical data
-  if (data.weatherData) {
-    results.push(...parseHistoricalObservations(data.weatherData));
-  }
-
-  // Parse recent BOM data
-  const bom = data.bomData?.observations?.data || [];
-  const srTimes = data.srData?.hourly?.time || [];
-  const srValues = data.srData?.hourly?.shortwave_radiation || [];
-  const srMap = new Map<string, number>();
-
-  srTimes.forEach((time: string, idx: number) => {
-    srMap.set(time, srValues[idx] || 0);
-  });
-
-  bom.forEach((obs: any) => {
-    const ta = obs.air_temp;
-    const rh = obs.rel_hum;
-    const ws_kmh = obs.wind_spd_kmh || 0;
-    const ws_10m_ms = ws_kmh / 3.6;
-    const ws_2m_ms = ws_10m_ms * Math.pow(2 / 10, WIND_PROFILE_EXPONENT);
-    const solarRadiation = lookupSolarRadiation(obs.local_date_time, srMap);
-
-    const e = calculateVaporPressure(ta, rh);
-    const wbgt = calculateWBGT(ta, rh, solarRadiation);
-    const ewbgt = calculateEWBGT(ta, e);
-    const at = calculateAT(ta, rh, ws_kmh, solarRadiation);
-
-    results.push({
-      timestamp: normalizeBOMTimestamp(obs.local_date_time),
-      temperature: parseFloat(ta.toFixed(1)),
-      humidity: Math.round(rh),
-      dew_point: parseFloat(obs.dewpt.toFixed(1)),
-      wind_speed_ms: parseFloat(ws_2m_ms.toFixed(2)),
-      solar_radiation: Math.round(solarRadiation),
-      wbgt: parseFloat(wbgt.toFixed(1)),
-      ewbgt: parseFloat(ewbgt.toFixed(1)),
-      apparent_temp: parseFloat(at.toFixed(1))
-    });
-  });
-
-  return results;
-}
-
-function parseObservations(data: ObservationsResponse, startTime?: string, endTime?: string): any[] {
-  let results: any[] = [];
-
-  switch (data.type) {
-    case 'recent':
-      results = parseRecentObservations(data);
-      break;
-    case 'historical':
-      results = data.weatherData ? parseHistoricalObservations(data.weatherData) : [];
-      break;
-    case 'merged':
-      results = parseMergedObservations(data);
-      break;
-  }
-
-  // Apply time range filter if specified
-  if (startTime && endTime) {
-    const maxInRange = getMaxInRange(results, startTime, endTime);
-    return maxInRange ? [maxInRange] : [];
-  }
-
-  return results;
-}
 
 // Helper function to build maps from Open-Meteo solar radiation data
 function buildOpenMeteoMaps(srData: SRData | null): { omMap: Record<string, any>; cloudMap: Record<string, number>; uvMap: Record<string, number> } {
@@ -1167,6 +923,28 @@ function parseObservationsKong(srData: SRData | null, bomData: BOMData | null, s
   return results;
 }
 
+// Latest BOM reading for the default station, calculated the same way as /api/observations
+async function getCurrentConditions(): Promise<{ data: any | null; solarWarning?: string }> {
+  const data = await fetchObservations();
+  // Without BOM rows parseObservationsKong falls back to model data running
+  // oldest-first from 3 days ago, which must not be reported as current
+  if (!data.bomData?.observations?.data?.length) {
+    return { data: null };
+  }
+  const latest = parseObservationsKong(data.srData ?? null, data.bomData)[0];
+  if (!latest) {
+    return { data: null };
+  }
+  // Keep this endpoint's existing ISO local-time format: DD/MM/YYYY, HH:MM:SS -> YYYY-MM-DDTHH:MM:SS
+  const timestamp = latest.timestamp.replace(/^(\d{2})\/(\d{2})\/(\d{4}), /, '$3-$2-$1T');
+  return {
+    data: { ...latest, timestamp },
+    solarWarning: data.srData
+      ? undefined
+      : 'Solar radiation data unavailable, so it defaulted to 0. WBGT is understated in daylight.'
+  };
+}
+
 // Helper function to build air quality maps from AQ data
 function buildAirQualityMaps(aqData: AQData): { aqiMap: Record<string, number>; pm25Map: Record<string, number>; pm10Map: Record<string, number> } {
   const aqiMap: Record<string, number> = {};
@@ -1329,14 +1107,14 @@ export class WBGTServerMCP extends McpAgent {
       "Get current WBGT (Wet Bulb Globe Temperature) conditions in Sydney",
       async () => {
         try {
-          const data = await fetchObservations();
-          const observations = parseObservations(data);
+          const current = await getCurrentConditions();
           return {
             content: [{
               type: "text",
               text: JSON.stringify({
                 success: true,
-                data: observations[0] || null,
+                data: current.data,
+                solar_radiation_warning: current.solarWarning,
                 note: "Current WBGT conditions in Sydney"
               }, null, 2)
             }]
@@ -1626,11 +1404,11 @@ function errorResponse(
 
 // Handler: GET /api/current
 async function handleGetCurrent(corsHeaders: Record<string, string>): Promise<Response> {
-  const data = await fetchObservations(undefined, undefined, undefined, undefined, undefined);
-  const observations = parseObservations(data);
+  const current = await getCurrentConditions();
   return jsonResponse({
     success: true,
-    data: observations[0] || null,
+    data: current.data,
+    solar_radiation_warning: current.solarWarning,
     timestamp: new Date().toISOString(),
     note: 'Current WBGT conditions in Sydney'
   }, 200, corsHeaders);
